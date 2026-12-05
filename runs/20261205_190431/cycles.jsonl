@@ -1,0 +1,4 @@
+{"cycle": 0, "time": "19:04:42", "route": "B", "label": "defective", "score": 1.0, "classify_ms": 16.6, "image": "cycle_000_B_defective.jpg", "outcome": "timeout", "move_s": 25.0, "max_dist_from_home": 128.2, "home": "duration_elapsed"}
+{"cycle": 1, "time": "19:05:17", "route": "B", "label": "defective", "score": 1.0, "classify_ms": 10.7, "image": "cycle_001_B_defective.jpg", "outcome": "timeout", "move_s": 25.0, "max_dist_from_home": 134.0, "home": "duration_elapsed"}
+{"cycle": 2, "time": "19:05:49", "route": "B", "label": "defective", "score": 1.0, "classify_ms": 10.6, "image": "cycle_002_B_defective.jpg", "outcome": "timeout", "move_s": 25.0, "max_dist_from_home": 122.8, "home": "duration_elapsed"}
+{"cycle": 3, "time": "19:06:17", "route": "B", "label": "defective", "score": 1.0, "classify_ms": 10.8, "image": "cycle_003_B_defective.jpg", "outcome": "interrupted", "move_s": 10.2, "max_dist_from_home": 105.8}

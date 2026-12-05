@@ -1,0 +1,87 @@
+class_path: physicalai.runtime.RobotRuntime
+init_args:
+  robot:
+    class_path: physicalai.robot.SharedRobot
+    init_args:
+      name: 0e980a68-6106-482b-8c59-41c2c5eb9f31
+      robot:
+        class_path: physicalai_so101_plugin.SO101
+        init_args:
+          port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5C93149241-if00
+          calibration:
+            shoulder_pan:
+              id: 1
+              drive_mode: 0
+              homing_offset: 1435
+              range_min: 885
+              range_max: 3452
+            shoulder_lift:
+              id: 2
+              drive_mode: 0
+              homing_offset: 1902
+              range_min: 828
+              range_max: 3231
+            elbow_flex:
+              id: 3
+              drive_mode: 0
+              homing_offset: -1157
+              range_min: 820
+              range_max: 3060
+            wrist_flex:
+              id: 4
+              drive_mode: 0
+              homing_offset: -1984
+              range_min: 841
+              range_max: 3207
+            wrist_roll:
+              id: 5
+              drive_mode: 0
+              homing_offset: 892
+              range_min: 162
+              range_max: 3975
+            gripper:
+              id: 6
+              drive_mode: 0
+              homing_offset: 1477
+              range_min: 2016
+              range_max: 3505
+          role: follower
+          unit: normalized
+  cameras:
+    cam_wrist:
+      class_path: physicalai.capture.SharedCamera
+      init_args:
+        camera:
+          class_path: physicalai.capture.UVCCamera
+          init_args:
+            width: 640
+            height: 480
+            fps: 30
+            device:
+              bus: usb-0000:00:14.0-1.4.2
+              index: 4
+              sensor: ''
+              serial: SN0001
+        color_mode: RGB
+        validate_on_connect: true
+        overwrite_settings: false
+  fps: 30.0
+  action_source:
+    class_path: physicalai.runtime.PolicySource
+    init_args:
+      model:
+        class_path: physicalai.inference.InferenceModel
+        init_args:
+          export_dir: ./exports/openvino
+          backend: openvino
+          device: GPU
+      execution:
+        class_path: physicalai.runtime.SyncExecution
+        init_args:
+          request_threshold: 0.5
+      action_queue:
+        class_path: physicalai.runtime.ChunkedActionQueue
+        init_args:
+          smoother:
+            class_path: physicalai.runtime.LerpSmoother
+            init_args: {}

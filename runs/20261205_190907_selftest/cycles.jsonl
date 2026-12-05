@@ -1,0 +1,2 @@
+{"cycle": 0, "time": "19:09:10", "route": "B", "label": "defective", "score": 0.809, "classify_ms": 14.8, "image": "cycle_000_B_defective.jpg", "policy": "act", "outcome": "timeout", "move_s": 3.0, "max_dist_from_home": 39.3, "home": "duration_elapsed"}
+{"cycle": 1, "time": "19:09:14", "route": "B", "label": "defective", "score": 0.684, "classify_ms": 9.3, "image": "cycle_001_B_defective.jpg", "policy": "act", "outcome": "timeout", "move_s": 3.0, "max_dist_from_home": 39.3, "home": "duration_elapsed"}

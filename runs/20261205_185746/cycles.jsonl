@@ -1,0 +1,2 @@
+{"cycle": 0, "time": "18:57:51", "route": "B", "label": "defective", "score": 1.0, "classify_ms": 9.9, "image": "cycle_000_B_defective.jpg", "outcome": "dry_run"}
+{"cycle": 1, "time": "18:57:51", "route": "B", "label": "defective", "score": 1.0, "classify_ms": 6.6, "image": "cycle_001_B_defective.jpg", "outcome": "dry_run"}

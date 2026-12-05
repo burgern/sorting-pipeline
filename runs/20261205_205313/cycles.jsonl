@@ -1,0 +1,1 @@
+{"cycle": 0, "time": "20:53:42", "route": "A", "label": "good", "score": 0.473, "votes": "2/3", "classify_ms": 247.3, "image": "cycle_000_A_good.jpg", "inference_image": "cycle_000_A_good_inference.jpg", "policy": "pi05_pnp3", "outcome": "placed_and_back", "move_s": 14.1, "max_dist_from_home": 118.2, "grip_s": 8.9, "placed_s": 10.43, "grip_jaw": 16.8, "home": "duration_elapsed"}

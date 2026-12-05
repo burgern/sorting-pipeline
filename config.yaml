@@ -1,0 +1,116 @@
+# Brick sorting pipeline config. Units: Studio "normalized" joints (body -100..100, gripper 0..100).
+
+# Robot + policy cameras exactly as Studio has them. Regenerate after changing robots/cameras in Studio:
+#   curl -o act.zip "http://localhost:7860/api/models/<model-id>/exports/openvino/download?environment_id=<env-id>&device=GPU"
+studio_runtime: studio_runtime/runtime.yaml
+
+classifier:
+  type: anomalib            # anomalib | module (your own class) | manual (type A/B on the keyboard) | fixed
+  # PatchCore trained on the overview camera, cropped to the pick area (roi.json next to the model, drawn on a
+  # 1280x720 overview image; it is converted to the 640x480 frames used here).
+  model: ~/hackathon/anomaly/exports/patchcore_overview/weights/openvino/model.xml
+  # Older stand-in (low-angle view, whole frame; green = good, red = defective):
+  # model: ~/hackathon/anomaly/exports/patchcore/weights/openvino/model.xml
+  device: GPU               # CPU | GPU | NPU
+  camera: overview          # a camera name from studio_runtime (overview, cam_wrist) or a /dev/video index
+  votes: 3                  # frames classified per brick, majority wins
+  routes: {good: A, defective: B}
+  # threshold: 0.5          # optional: override the exported threshold on pred_score
+  # roi: [247, 113, 515, 239]   # optional: the crop in camera pixels, instead of the model's roi.json. false = whole frame
+  # Plugging in the real classifier later (a class with classify(rgb_image) -> Decision):
+  # type: module
+  # module: classifiers/color.py:ColorClassifier
+
+# Named policies (Studio OpenVINO exports). The task text must match the training dataset exactly.
+policies:
+  act:      # ACT 10 epochs, dataset pick_and_place_3 (demos: 10 s median, 20 s max)
+    export: ~/.local/share/physicalai/models/351bc436-f6f0-40a4-a59c-b817e1943da4/exports/openvino
+    task: pick brick and place it into bowl
+    timeout_s: 25
+    device: GPU
+  pi05:     # Pi0.5 3 epochs, dataset pick_and_place_2 (demos: 12 s median, 19 s max). GPU only (NPU can't compile it)
+    export: ~/.local/share/physicalai/models/bf33d706-7211-412d-b11b-4750c128c2ea/exports/openvino
+    task: pick brick put it into bowl
+    timeout_s: 30
+    device: GPU
+
+  pi05_pnp3:  # Pi0.5 LoRA (rank 32), 3 epochs, batch 32, dataset pick_and_place_3. Trained on Modal (job 4dbd8e28);
+              # Studio's download failed (/tmp full), fetched by hand: tools/fetch_modal_export.py
+    export: ~/hackathon/models/pi05_pnp3_lora_bs32_e3/exports/openvino
+    task: pick brick and place it into bowl
+    timeout_s: 30
+    device: GPU
+
+# Policy for every route that doesn't name its own. Override per run: sorter.py run --policy pi05 (old Pi0.5) or act
+policy: pi05_pnp3
+
+routes:
+  A:   # good: the policy picks the brick and places it in the right yellow bowl
+    note: "right yellow bowl"
+  B:   # defective: the policy picks the brick; once it is held, the recorded throw takes over
+    note: "pick, then throw backwards"
+    after_grip: throw   # without a usable throw (below) B falls back to the policy, into the bowl
+
+# Brick held = gripper commanded below closed_cmd while the jaws stay more than min_jaw apart, steady, for hold_s.
+# Normalized units. From the pick_and_place_2 demos: jaws ~2.5 when closed on nothing, ~17 on a brick.
+grip:
+  closed_cmd: 8.0
+  min_jaw: 8.0
+  hold_s: 0.3
+
+# The throw: one teleop episode recorded in Studio. timing: even = its path only, re-timed to a smooth start and one
+# steady speed (no teleop stutter, idle start or pauses). timing: recorded = the teleop timing, `speed` times faster.
+#   sorter.py trajectory --list            Studio's datasets
+#   sorter.py trajectory --speed 1.5       length, release time, joint speeds at that speed (no motion)
+#   sorter.py throw --speed 1.5            real arm: throw a brick you hand it, logs command vs arm
+throw:
+  dataset: throw            # Studio dataset name (or id, or folder)
+  episode: 0
+  start_s: auto             # auto = from the first frame with the gripper closed. Or seconds into the episode
+  end_s: 9.6                # seconds into the episode (the recording holds still after 9.4 s); empty = to the end
+  timing: even              # even | recorded
+  speed: 4.0                # even: steady speed = speed x the recording's average while moving (limit allows ~6.7)
+                            # recorded: playback factor (limit allows ~3.5). Override per run: sorter.py run --speed 5
+  ramp_s: 0.4               # even: seconds to speed up smoothly at the start
+  ramp_down_s: 0.4          # even: seconds to slow down smoothly at the end (after the release)
+  path_smooth_s: 0.3        # even: moving average on the recorded path (takes out the hand's wobble)
+  # Release: by time (seconds into the recorded episode), or empty = where the recorded gripper opens (> release_open).
+  # Recording ep 0: the tip rises in front until ~6.6 s, passes over the base at ~7.0 s, is behind it from 7.2 s.
+  # Estimated landing (behind the base, if the arm keeps up), even timing: 0.22 m at speed 3, 0.28 m at 4, 0.33 m at 5,
+  # 0.38 m at 6 (recorded timing: 0.18 m at 2, 0.23 m at 3).
+  # Releasing earlier (5.6-6.2 s, still rising in front) lands on the robot or in front of it at any allowed speed.
+  release_s: 7.2
+  release_gripper: 45       # gripper command from the release on (when releasing by time)
+  release_open: 15          # gripper command above this = the brick is let go (where you opened the leader)
+  release_advance_s: 0.0    # open this much earlier than recorded (the gripper servo lags its command)
+  smooth_s: 0.1             # recorded: moving average on the body joints (teleop jitter grows with speed)
+  max_joint_speed: 250      # units/s (about deg/s) per body joint after speed-up; faster is refused
+  approach_speed: 60        # units/s, from where the brick was gripped to the throw's first pose
+  settle_s: 0.3             # pause at the first pose before throwing
+
+home:
+  # Mean start pose of the 100 demos of pick_and_place_3 (also where they end).
+  pose: [-8.2, -96.1, 95.5, 66.5, 0.2, 2.4]
+  duration_s: 3.0
+
+# A policy move ends when the arm has left home (by > leave) and is back within `back` for hold_s,
+# or at the route's timeout_s. Distances in normalized joint units, body joints only.
+episode_end:
+  leave: 25.0
+  back: 12.0
+  hold_s: 1.0
+  # Once the brick is placed (gripped, then the gripper commanded above place_open), the move ends the first time
+  # the arm is within after_place_back of home; our home move does the rest. Without it pi05_pnp3 comes back near
+  # home and immediately reaches for another brick until the timeout. Empty = off.
+  after_place_back: 30.0
+  place_open: 15.0
+
+runs_dir: runs
+
+selftest:
+  # Frames from the classifier's camera. Subfolders good/ and defective/ are checked against the verdict;
+  # any other folder name (unlabeled/) is only run through. For the older stand-in model: ~/hackathon/anomaly/data/bricks
+  images: ~/hackathon/anomaly/data/overview
+  policy_cameras: [cam_wrist, overview]
+  grip_demo: {dataset: pick_and_place_2, episode: 2}          # replayed as the "policy" for the grip/throw checks
+  throw_standin: {dataset: pick_and_place_2, episode: 1, start_s: grip}   # used while no throw is recorded

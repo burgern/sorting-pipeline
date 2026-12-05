@@ -1,0 +1,1 @@
+{"cycle": 0, "time": "19:32:18", "route": "B", "label": "defective", "score": 0.809, "votes": "3/3", "classify_ms": 22.0, "image": "cycle_000_B_defective.jpg", "inference_image": "cycle_000_B_defective_inference.jpg", "policy": "pi05", "outcome": "timeout", "move_s": 4.1, "max_dist_from_home": 4.0, "home": "duration_elapsed"}
