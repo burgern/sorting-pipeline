@@ -56,7 +56,7 @@ policies:
       B:
         task: Pick bad brick place into bad bowl
         note: "bad bowl (prompt: Pick bad brick place into bad bowl)"
-        after_grip: null    # no throw: the policy places it
+        after_grip: on_demand   # places into the orange bowl; t + Enter at the prompt throws the next defective
 
 # Policy for every route that doesn't name its own. Override per run: sorter.py run --policy pi05 (old Pi0.5) or act
 policy: pi05_gb
@@ -104,6 +104,18 @@ throw:
   max_joint_speed: 250      # units/s (about deg/s) per body joint after speed-up; faster is refused
   approach_speed: 60        # units/s, from where the brick was gripped to the throw's first pose
   settle_s: 0.3             # pause at the first pose before throwing
+  announce:                 # a line before the throw (text-to-speech, in the background; never slows the arm)
+    text: "Hasta la vista, baby."
+    file: sounds/hasta_la_vista.wav  # played instead of the text (wav / ogg / mp3; relative = repo folder).
+                            # Empty = speak `text` with text-to-speech
+    voice: male3            # spd-say voice type: male1-3, female1-3, child_male, child_female
+    rate: -10               # -100 (slow) .. 100 (fast)
+    target: ""              # audio output; empty = system default. This laptop's internal speakers don't work on
+                            # Linux: plug a speaker / headphones into the jack, or a Bluetooth / USB speaker.
+                            # List outputs: wpctl status (Sinks). E.g. target: 111 (Headphones jack)
+    at: takeover            # takeover = when the brick is gripped | throw = when the swing starts | release
+                            #   | policy = offset_s after the policy starts (armed throw cycles only)
+    offset_s: 0.0           # seconds after that point
 
 home:
   # Mean start pose of the 100 demos of pick_and_place_3 (also where they end).

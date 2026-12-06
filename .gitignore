@@ -5,3 +5,7 @@ studio_runtime/exports/openvino/act.bin
 
 # generated presentation material (tools/make_assets.py)
 assets/
+
+# copyrighted audio: keep local only (the throw falls back to text-to-speech without it)
+sounds/Hasta*
+sounds/hasta_la_vista*

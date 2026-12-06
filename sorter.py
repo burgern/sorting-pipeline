@@ -325,6 +325,7 @@ class EpisodeWatch:
         self.left, self.near, self.max_dist, self.ticks = False, 0, 0.0, 0
         self.takeover, self.grip_s, self.end_reason, self.placed_s = None, None, None, None
         self.t0 = None
+        self.announced = False
         self.trace: list[tuple[float, np.ndarray, np.ndarray]] = []
         if self.grip is not None:
             self.grip.reset()
@@ -336,6 +337,10 @@ class EpisodeWatch:
         self.ticks += 1
         now = time.monotonic()
         self.t0 = now if self.t0 is None else self.t0
+        ann = getattr(self.after_grip, "announcer", None)  # announce.at: policy -> offset_s after the policy starts
+        if ann is not None and ann.at == "policy" and not self.announced and now - self.t0 >= ann.offset_s:
+            self.announced = True
+            ann.fire()
         if self.takeover is not None:
             a = self.takeover.update()
             if self.takeover.done:
@@ -424,7 +429,9 @@ class Route:
     timeout_s: float
     device: str
     note: str = ""
-    after_grip: str | None = None  # "throw": the recorded throw takes over once the brick is held
+    after_grip: str | None = None  # "throw": the recorded throw takes over once the brick is held; "on_demand": only
+                                   # for cycles where it was armed at the prompt (t + Enter)
+    throw_source: Any = None
     source: Any = None
     model: Any = None
 
@@ -464,13 +471,15 @@ def build_route(name: str, pname: str, cfg: dict, home, watch_cfg: dict, fps: fl
     policy = PolicySource(model=r.model, execution=SyncExecution(request_threshold=0.5),
                           action_queue=ChunkedActionQueue(smoother=LerpSmoother()), task=r.task)
     takeover = None
-    if r.after_grip == "throw" and throw is not None:
+    if r.after_grip in ("throw", "on_demand") and throw is not None:
         traj, tcfg = throw
-        takeover = ThrowSource(traj, tcfg.get("approach_speed", 60), tcfg.get("settle_s", 0.3))
-    elif r.after_grip == "throw":
+        r.throw_source = ThrowSource(traj, tcfg.get("approach_speed", 60), tcfg.get("settle_s", 0.3),
+                                 announce=tcfg.get("announce"))
+        takeover = r.throw_source if r.after_grip == "throw" else None
+    elif r.after_grip in ("throw", "on_demand"):
         r.after_grip = None
     elif r.after_grip:
-        raise SystemExit(f"route {name}: unknown after_grip {r.after_grip!r} (known: throw)")
+        raise SystemExit(f"route {name}: unknown after_grip {r.after_grip!r} (known: throw, on_demand)")
     grip = GripDetector(fps=fps, **(grip_cfg or {}))
     r.source = EpisodeWatch(policy, home, fps=fps, grip=grip, after_grip=takeover, timeout_s=r.timeout_s, **watch_cfg)
     return r
@@ -651,7 +660,7 @@ class Cell:
         self.home = np.asarray(self.cfg["home"]["pose"], np.float32)
         models: dict = {}
         resolved = {name: resolve_route(name, rcfg or {}, self.cfg) for name, rcfg in self.cfg["routes"].items()}
-        wants_throw = any(m.get("after_grip") == "throw" for _, m in resolved.values())
+        wants_throw = any(m.get("after_grip") in ("throw", "on_demand") for _, m in resolved.values())
         # Strict: a configured throw that can't run must not silently turn route B into "place in the bowl".
         throw = load_throw(self.cfg, self.fps, strict=True) if wants_throw else None
         if wants_throw and throw is None:
@@ -667,6 +676,7 @@ class Cell:
         self.log_file = (self.out / "cycles.jsonl").open("a")
         self.ask = False
         self.unseen = False  # --unseen: objects not in the training data; the name is asked per cycle
+        self.throw_armed = False  # t + Enter at the prompt: the next defective brick is thrown (after_grip: on_demand)
         global METRICS
         from metrics import Metrics
         METRICS = Metrics(self.out / "metrics.csv", hz=float(self.cfg.get("metrics_hz", 10))).start()
@@ -751,6 +761,13 @@ class Cell:
         if self.dry_run:
             rec["outcome"] = "dry_run"
         else:
+            if route.after_grip == "on_demand":  # throw only when armed at the prompt; disarms once used
+                use = self.throw_armed and route.throw_source is not None
+                route.source.after_grip = route.throw_source if use else None
+                if use:
+                    self.throw_armed = False
+                    rec["throw"] = True
+                    print(f"[cycle {i}] throw armed: pick, then throw")
             outcome, secs, extra = self.run_route(route, self.out / f"cycle_{i:03d}_move.npz")
             rec.update(outcome=outcome, move_s=round(secs, 1), **extra)
             grip = f", gripped at {extra['grip_s']:.1f} s" if extra.get("grip_s") is not None else ", no grip detected"
@@ -809,7 +826,22 @@ class Cell:
         while cycles is None or i < cycles:
             set_phase("idle")
             if wait == "enter":
-                key = input("\nPlace a brick, then Enter (q + Enter to stop) > ").strip().lower()
+                can_throw = any(r.after_grip == "on_demand" and r.throw_source is not None
+                                for r in self.routes.values())
+                while True:
+                    if not can_throw:
+                        prompt = "Place a brick, then Enter (q + Enter to stop) > "
+                    elif self.throw_armed:
+                        prompt = "[THROW ARMED] Place a brick, then Enter (t = disarm, q = stop) > "
+                    else:
+                        prompt = "Place a brick, then Enter (t = throw the next defective, q = stop) > "
+                    key = input("\n" + prompt).strip().lower()
+                    if key == "t" and can_throw:
+                        self.throw_armed = not self.throw_armed
+                        print("  throw armed: the next brick classified defective is thrown" if self.throw_armed
+                              else "  throw disarmed")
+                        continue
+                    break
                 if key == "q":
                     break
             if between is not None:
@@ -1026,7 +1058,8 @@ def selftest_grip_and_throw(cfg: dict) -> bool:
 
     # 3. route B: the throw takes over at the grip
     robot = FakeRobot(home, brick_jaw=17.0)
-    src = ThrowSource(traj, tcfg.get("approach_speed", 60), tcfg.get("settle_s", 0.3))
+    src = ThrowSource(traj, tcfg.get("approach_speed", 60), tcfg.get("settle_s", 0.3),
+                                 announce=tcfg.get("announce"))
     w = EpisodeWatch(ReplaySource(actions), home, fps=fps, grip=GripDetector(fps=fps, **grip_cfg), after_grip=src,
                      **watch_cfg)
     drive(robot, w, len(actions) + len(traj.frames) + 300)
@@ -1133,7 +1166,8 @@ def cmd_throw(cfg: dict, args) -> int:
                 continue
             closed = opened.copy()
             closed[GRIPPER] = 0.0
-            src = ThrowSource(traj, tcfg.get("approach_speed", 60), tcfg.get("settle_s", 0.3))
+            src = ThrowSource(traj, tcfg.get("approach_speed", 60), tcfg.get("settle_s", 0.3),
+                                 announce=tcfg.get("announce"))
             watch = EpisodeWatch(HomeSource(closed, 0.5, fps), home, fps=fps, leave=1e9, back=0, hold_s=1,
                                  grip=GripDetector(fps=fps, **(cfg.get("grip") or {})), after_grip=src)
             switch.select(watch)

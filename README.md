@@ -71,6 +71,8 @@ $PY sorter.py run                   # real arm: until q / Ctrl+C (default policy
 $PY sorter.py run --ask             # + after each cycle type the truth: 'r s' / 'r f' / 'o s' / 'o f'
                                     #   (red / other colour, sorted / failed) -> accuracy + success in the report
 $PY sorter.py run --unseen          # like --ask, plus the object's name (objects not in the training data)
+                                    # at the "Place a brick" prompt: t + Enter = throw the next defective
+                                    #   brick (pick, then the recorded throw; disarms after it), t again = disarm
 $PY sorter.py --policy act run      # another policy from config.yaml
 $PY sorter.py run --show            # any run / selftest: also open the inference window
 $PY sorter.py view                  # only that window, e.g. in a second terminal; follows the newest run
@@ -90,7 +92,7 @@ Each run folder: `cycles.jsonl` (per cycle: verdict, route, prompt, outcome, cyc
 temperature, latency p50/p95), `metrics.csv` (10 Hz, tagged by phase), `latency.csv` (every inference step), the frame
 and inference image per cycle, and `cycle_NNN_move.npz` (measured vs commanded joints).
 
-## Defective bricks: grip, then throw (older policies; not used with pi05_gb)
+## Defective bricks: grip, then throw (always for older policies; on demand with pi05_gb: t at the prompt)
 Route B (`after_grip: throw`): Pi0.5 picks the brick as usual. The moment the brick is held (gripper commanded closed,
 jaws still ~17 apart, steady for 0.3 s; config `grip:`), a recorded throw takes over: a slow move to the throw's first
 pose, then the recording played `speed` times faster, opening the gripper at the release point, then home.
@@ -101,6 +103,11 @@ $PY sorter.py trajectory --list         # Studio's datasets
 $PY sorter.py trajectory --speed 2.5    # the throw at that speed: joint speeds, release, estimated landing (no motion)
 $PY sorter.py throw                     # real arm: hand it a brick, it throws; type a number to change the speed
 ```
+**Sound:** `throw.announce` plays a line when the throw takes over (in the background, never slows the arm):
+`file` (wav/ogg/mp3 in `sounds/`, e.g. the public-domain Apollo 13 "Houston, we've had a problem" clips) or `text`
+(text-to-speech fallback), `at` / `offset_s` for the timing, `target` for the audio output. On this laptop the internal
+speakers have no Linux driver firmware (TAS2783), so audio goes to the monitor or the headphone jack.
+
 Config `throw:`: the Studio dataset + episode, `speed`, `release_s` (release by time in the recording; empty = where
 the recorded gripper opens), `release_advance_s` (open earlier, for gripper lag), `max_joint_speed` (refuses faster;
 250 is about the servos' maximum). Each move is logged as `cycle_NNN_move.npz` (time, measured and commanded joints).

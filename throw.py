@@ -351,13 +351,54 @@ def flight(traj: Trajectory, table_z: float = 0.0) -> dict:
 # --------------------------------------------------------------------------- playing it
 
 
+class Announcer:
+    """Says a line (text-to-speech via speech-dispatcher) or plays a sound file, in the background: never blocks the
+    control loop. Config `throw.announce`: text, file (wav/ogg/mp3, played instead of the text), voice, rate,
+    at (takeover | throw | release), offset_s."""
+
+    def __init__(self, cfg: dict | None):
+        cfg = dict(cfg or {})
+        self.text, self.file = cfg.get("text") or "", cfg.get("file") or ""
+        self.voice, self.rate = cfg.get("voice", "male3"), int(cfg.get("rate", -10))
+        self.at, self.offset_s = cfg.get("at", "takeover"), float(cfg.get("offset_s", 0.0))
+        self.target = str(cfg.get("target") or "")  # PipeWire sink (node name or id); empty = the default output
+        self.enabled = bool(self.text or self.file) and cfg.get("enabled", True)
+
+    def fire(self) -> None:
+        if not self.enabled:
+            return
+        import shutil
+        import subprocess
+        import threading
+        from pathlib import Path as _P
+        if self.file:
+            f = _P(self.file).expanduser()
+            if not f.is_absolute():  # relative to the repo (this file's folder)
+                f = _P(__file__).resolve().parent / f
+            if shutil.which("pw-play") and f.suffix.lower() in (".wav", ".ogg", ".flac"):
+                cmd = ["pw-play"] + (["--target", self.target] if self.target else []) + [str(f)]
+            else:
+                cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(f)]
+        else:
+            cmd = ["spd-say", "-o", "espeak-ng", "-t", str(self.voice), "-r", str(self.rate), self.text]
+
+        def run():
+            try:
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+
 class ThrowSource:
     """Takes over from the policy once the brick is held: approach -> settle -> throw -> hold. See module docstring."""
 
-    def __init__(self, traj: Trajectory, approach_speed: float = 60.0, settle_s: float = 0.3, hold_s: float = 0.5):
+    def __init__(self, traj: Trajectory, approach_speed: float = 60.0, settle_s: float = 0.3, hold_s: float = 0.5,
+                 announce: dict | None = None):
         self.traj, self.approach_speed = traj, float(approach_speed)
         self.settle, self.hold = int(settle_s * traj.fps), int(hold_s * traj.fps)
         self.plan: np.ndarray | None = None
+        self.announcer = Announcer(announce)
 
     def start(self, q_now: np.ndarray, grip_cmd: float) -> None:
         q_now = np.asarray(q_now, np.float32)
@@ -379,12 +420,19 @@ class ThrowSource:
         self.release_at = self.throw_start + self.traj.release
         self.approach_s = len(approach) / self.traj.fps
         self.i = 0
+        if self.announcer.at == "policy":  # fired by the EpisodeWatch, before the grip
+            self.announce_at = -1
+        else:
+            base = {"takeover": 0, "throw": self.throw_start, "release": self.release_at}.get(self.announcer.at, 0)
+            self.announce_at = max(base + int(round(self.announcer.offset_s * self.traj.fps)), 0)
 
     @property
     def done(self) -> bool:
         return self.plan is not None and self.i >= len(self.plan)
 
     def update(self) -> np.ndarray:
+        if self.i == self.announce_at:
+            self.announcer.fire()
         a = self.plan[min(self.i, len(self.plan) - 1)]
         self.i += 1
         return a.copy()

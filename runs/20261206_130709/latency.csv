@@ -1,0 +1,13 @@
+t,name,ms
+12.506,classifier@GPU,661.13
+12.58,classifier@GPU,23.46
+12.65,classifier@GPU,19.54
+13.263,policy:pi05_gb@GPU,543.17
+14.302,policy:pi05_gb@GPU,204.56
+15.35,policy:pi05_gb@GPU,213.93
+16.396,policy:pi05_gb@GPU,211.73
+17.437,policy:pi05_gb@GPU,205.93
+18.485,policy:pi05_gb@GPU,213.84
+19.525,policy:pi05_gb@GPU,206.12
+20.568,policy:pi05_gb@GPU,208.0
+21.609,policy:pi05_gb@GPU,207.02
