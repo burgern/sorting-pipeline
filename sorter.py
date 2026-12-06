@@ -22,6 +22,7 @@ Config: config.yaml (routes, classifier, home pose). Logs: runs/<time>/cycles.js
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import logging
@@ -246,11 +247,29 @@ def load_classifier(cfg: dict) -> Classifier:
 # --------------------------------------------------------------------------- action sources (moves)
 
 
-class KeepOpen:
-    """Wraps an InferenceModel so the runtime's per-run close() does not unload it between cycles."""
+METRICS = None  # metrics.Metrics of the running cell: power / temps sampled in a thread + inference timings
 
-    def __init__(self, model):
+
+def span(name: str):
+    return METRICS.span(name) if METRICS is not None else contextlib.nullcontext()
+
+
+def set_phase(phase: str):
+    if METRICS is not None:
+        METRICS.phase = phase
+
+
+class KeepOpen:
+    """Wraps an InferenceModel so the runtime's per-run close() does not unload it between cycles. Also times every
+    policy inference step (-> latency.csv, per-cycle p50/p95 in cycles.jsonl)."""
+
+    def __init__(self, model, label: str = "policy"):
         self._model = model
+        self.label = label
+
+    def predict_action_chunk(self, *a, **k):
+        with span(self.label):
+            return self._model.predict_action_chunk(*a, **k)
 
     def close(self) -> None:  # the runtime calls this after every run(); the real close is close_for_real()
         pass
@@ -410,12 +429,17 @@ class Route:
     model: Any = None
 
 
-def resolve_route(rcfg: dict, cfg: dict) -> tuple[str, dict]:
-    """Route settings = the named policy's settings, overridden by anything set on the route itself."""
+def resolve_route(name: str, rcfg: dict, cfg: dict) -> tuple[str, dict]:
+    """Route settings = the named policy's settings, overridden by the route's own settings, overridden by the
+    policy's settings for this route (policies.<p>.routes.<name>: e.g. a per-route task prompt for a policy trained
+    on several tasks)."""
     pname = rcfg.get("policy") or cfg["policy"]
     if pname not in cfg["policies"]:
         raise SystemExit(f"unknown policy {pname!r}; known: {', '.join(cfg['policies'])}")
-    merged = {**cfg["policies"][pname], **{k: v for k, v in rcfg.items() if k != "policy"}}
+    pcfg = cfg["policies"][pname]
+    base = {k: v for k, v in pcfg.items() if k != "routes"}
+    per_route = (pcfg.get("routes") or {}).get(name) or {}
+    merged = {**base, **{k: v for k, v in rcfg.items() if k != "policy"}, **per_route}
     return pname, merged
 
 
@@ -432,7 +456,8 @@ def build_route(name: str, pname: str, cfg: dict, home, watch_cfg: dict, fps: fl
     if key not in models:  # routes sharing one export share one compiled model
         print(f"loading policy {pname} on {r.device} (compiling, takes a while) ...", flush=True)
         t0 = time.monotonic()
-        models[key] = KeepOpen(InferenceModel(r.policy, backend="openvino", device=r.device))
+        models[key] = KeepOpen(InferenceModel(r.policy, backend="openvino", device=r.device),
+                               f"policy:{pname}@{r.device}")
         log.debug("policy %s ready in %.1f s: %s", pname, time.monotonic() - t0, r.policy)
     r.model = models[key]
     # Same execution / queue / smoother as Studio's runtime.yaml.
@@ -625,14 +650,14 @@ class Cell:
 
         self.home = np.asarray(self.cfg["home"]["pose"], np.float32)
         models: dict = {}
-        wants_throw = any((r or {}).get("after_grip") == "throw" for r in self.cfg["routes"].values())
+        resolved = {name: resolve_route(name, rcfg or {}, self.cfg) for name, rcfg in self.cfg["routes"].items()}
+        wants_throw = any(m.get("after_grip") == "throw" for _, m in resolved.values())
         # Strict: a configured throw that can't run must not silently turn route B into "place in the bowl".
         throw = load_throw(self.cfg, self.fps, strict=True) if wants_throw else None
         if wants_throw and throw is None:
             print("WARNING no throw recorded / configured (config `throw:`): routes with after_grip: throw run the "
                   "policy to the end (into the bowl)")
-        for name, rcfg in self.cfg["routes"].items():
-            pname, merged = resolve_route(rcfg or {}, self.cfg)
+        for name, (pname, merged) in resolved.items():
             self.routes[name] = build_route(name, pname, merged, self.home, self.cfg["episode_end"], self.fps, models,
                                             self.cfg.get("grip"), throw)
         self.models = models
@@ -640,6 +665,14 @@ class Cell:
         self.runtime = RobotRuntime(robot=self.robot, action_source=self.switch, fps=self.fps, cameras=self.policy_cameras)
         self.out.mkdir(parents=True, exist_ok=True)
         self.log_file = (self.out / "cycles.jsonl").open("a")
+        self.ask = False
+        self.unseen = False  # --unseen: objects not in the training data; the name is asked per cycle
+        global METRICS
+        from metrics import Metrics
+        METRICS = Metrics(self.out / "metrics.csv", hz=float(self.cfg.get("metrics_hz", 10))).start()
+        if not METRICS.power_ok:
+            print("WARNING power counters not readable (no power numbers): "
+                  "sudo chmod a+r /sys/class/powercap/intel-rapl:*/energy_uj")
 
     # -- lifecycle
     def connect(self):
@@ -656,20 +689,27 @@ class Cell:
             for m in self.models.values():
                 m.close_for_real()
             self.log_file.close()
+            global METRICS
+            if METRICS is not None:
+                METRICS.stop()
+                METRICS = None
 
     # -- steps
     def go_home(self) -> str:
+        set_phase("home")
         self.switch.select(HomeSource(self.home, self.cfg["home"]["duration_s"], self.fps))
         self.runtime.run(duration_s=self.cfg["home"]["duration_s"] + 0.5)
         return self.runtime.last_run_reason
 
     def classify(self) -> tuple[Decision, np.ndarray, str]:
         """Majority vote over `votes` frames. Returns the decision, the frame it shows, and the tally ("3/3")."""
+        set_phase("classify")
         votes = int(self.cfg["classifier"].get("votes", 3))
         shots = []
         for _ in range(votes):
             image = self.classifier_camera.read_latest().data
-            shots.append((self.classifier.classify(image), image))
+            with span(f"classifier@{self.cfg['classifier'].get('device', 'GPU')}"):
+                shots.append((self.classifier.classify(image), image))
             time.sleep(0.05)
         route = Counter(d.route for d, _ in shots).most_common(1)[0][0]
         best = [(d, im) for d, im in shots if d.route == route]
@@ -679,6 +719,7 @@ class Cell:
         return d, image, f"{len(best)}/{len(shots)}"
 
     def run_route(self, route: Route, trace: Path | None = None) -> tuple[str, float, dict]:
+        set_phase(f"policy_{route.name}")
         self.switch.select(route.source)  # connect() at the start of run() resets the policy's queue + state
         t = time.perf_counter()
         route.source.timeout_s = route.timeout_s  # the watch times out the policy (wall clock), not the throw
@@ -692,6 +733,7 @@ class Cell:
 
     def cycle(self, i: int) -> dict:
         rec: dict[str, Any] = {"cycle": i, "time": time.strftime("%H:%M:%S")}
+        mark, t_cycle = (METRICS.mark() if METRICS is not None else None), time.perf_counter()
         d, image, tally = self.classify()
         img_path = self.out / f"cycle_{i:03d}_{d.route}_{d.label}.jpg"
         cv2.imwrite(str(img_path), cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
@@ -702,7 +744,7 @@ class Cell:
         rec.update(route=d.route, label=d.label, score=round(d.score, 3), votes=tally, classify_ms=round(d.ms, 1),
                    image=img_path.name, inference_image=inf_path.name)
         route = self.routes[d.route]
-        rec["policy"] = route.policy_name
+        rec.update(policy=route.policy_name, task=route.task)
         print(f"[cycle {i}] {paint(f'{d.label.upper()} -> route {d.route}', d)} "
               f"(score {d.score:.2f}, votes {tally}, {d.ms:.0f} ms): {route.note or route.task}")
         log.debug("inference image: %s", inf_path)
@@ -721,9 +763,42 @@ class Cell:
             if home_reason == "interrupted":
                 self._write(rec)
                 raise KeyboardInterrupt
+        set_phase("idle")
+        rec["cycle_s"] = round(time.perf_counter() - t_cycle, 1)
+        if mark is not None:
+            rec["hw"] = METRICS.summary_since(mark)
+            hw = rec["hw"]
+            pol = next((v for k, v in hw.items() if k.startswith("lat[policy")), None)
+            print(f"[cycle {i}] {rec['cycle_s']:.1f} s"
+                  + (f", policy {pol['n']} steps p50 {pol['p50']:.0f} ms p95 {pol['p95']:.0f} ms" if pol else "")
+                  + (f", pkg {hw['pkg_w_avg']:.1f} W avg / {hw['pkg_j']:.0f} J" if "pkg_w_avg" in hw else "")
+                  + (f", platform {hw['psys_w_avg']:.1f} W" if "psys_w_avg" in hw else "")
+                  + (f", CPU max {hw['cpu_temp_c_max']:.0f} C" if "cpu_temp_c_max" in hw else ""))
+        if self.ask:
+            self.ask_truth(rec)
         self.counts[d.route] += 1
         self._write(rec)
         return rec
+
+    def ask_truth(self, rec: dict):
+        """Ground truth for the report: was the brick red (= good)? did the move succeed?"""
+        while True:
+            a = input("  truth? brick r=red / o=other colour, then s=sorted ok / f=failed  (e.g. 'r s', Enter=skip) > "
+                      ).strip().lower().split()
+            if not a:
+                return
+            if len(a) == 2 and a[0] in ("r", "o") and a[1] in ("s", "f"):
+                rec["truth"] = "good" if a[0] == "r" else "defective"
+                rec["classified_ok"] = rec["truth"] == rec["label"]
+                rec["success"] = a[1] == "s"
+                if self.unseen:
+                    last = getattr(self, "_last_object", "")
+                    obj = input(f"  unseen object? (name, Enter = {last or 'none'}) > ").strip() or last
+                    if obj:
+                        self._last_object = obj
+                        rec["object"], rec["unseen"] = obj, True
+                return
+            print("  e.g. 'r s' or 'o f'")
 
     def _write(self, rec: dict):
         self.log_file.write(json.dumps(rec) + "\n")
@@ -732,6 +807,7 @@ class Cell:
     def loop(self, cycles: int | None, wait: str, between=None):
         i = 0
         while cycles is None or i < cycles:
+            set_phase("idle")
             if wait == "enter":
                 key = input("\nPlace a brick, then Enter (q + Enter to stop) > ").strip().lower()
                 if key == "q":
@@ -1121,6 +1197,8 @@ def cmd_classify(cfg: dict, args) -> int:
 
 def cmd_run(cfg: dict, args) -> int:
     cell = make_cell(cfg, args, fake=False)
+    cell.ask = args.ask or args.unseen
+    cell.unseen = args.unseen
     print("Routes:")
     for r in cell.routes.values():
         print(f"  {r.name}: {r.policy_name} on {r.device}, timeout {r.timeout_s:.0f} s  ({r.note or r.task})")
@@ -1177,6 +1255,9 @@ def main() -> int:
     r.add_argument("--cycles", type=int, default=None)
     r.add_argument("--no-wait", action="store_true", help="do not wait for Enter between cycles")
     r.add_argument("--dry-run", action="store_true", help="classify and log, never move the arm")
+    r.add_argument("--ask", action="store_true", help="after each cycle, type the true colour + success (for the report)")
+    r.add_argument("--unseen", action="store_true",
+                   help="collection with objects not seen in training: like --ask, plus the object's name per cycle")
     r.add_argument("--show", action="store_true", help="open a window with each cycle's inference image (see: view)")
     r.add_argument("--speed", type=float, help="throw playback speed factor (default: throw.speed in config.yaml)")
     t = sub.add_parser("trajectory", help="the recorded throw: length, release, joint speeds (no motion)", parents=[common])

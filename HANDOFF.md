@@ -59,6 +59,12 @@ Pipeline: `~/hackathon/sorting-pipeline/` (`sorter.py`, `config.yaml`, `README.m
   `~/hackathon/models/pi05_pnp3_lora_bs32_e3/exports/openvino` (not imported into Studio). Config key `pi05_pnp3`:
   `sorter.py run --policy pi05_pnp3`. Selftest passes with it; not yet tried on the arm.
 
+- Pi0.5 `pi05_pnpg+b_bs32_e3` (full fine-tune, 3 epochs, batch 32, dataset pick_and_place_good+bad, two tasks:
+  "Pick good brick place into good bowl" / "Pick and place bad bricks"). Modal job 2aa7f9c7 (fc-01M9458TKAQKDBGW1Q7XM2KJCE).
+  Studio's download failed again (/tmp, Disk quota exceeded at 64% of 33.9 GiB), Studio marks the job failed.
+  Fetched with `tools/fetch_modal_export.py` into `~/hackathon/models/pi05_pnpg+b_bs32_e3/exports/openvino`.
+  Config key `pi05_gb` (not the default); set routes.A.task / routes.B.task for the two tasks. Selftest passes.
+
 - pi05_pnp3 does not stop at home after placing: it comes back near home and reaches for another brick (timed out
   at 36 s). Fixed with `episode_end.after_place_back`: once placed (gripped, then gripper commanded open), the move
   ends the first time the arm is within 30 units of home and our home move finishes. Replayed on the real traces:

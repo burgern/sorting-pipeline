@@ -1,0 +1,27 @@
+What to submit by 14:00?
+
+Team name
+Presentation (PDF): solution, approach, design decisions
+Repo link (optional) 
+Submission team 
+Recommended: 30-60 sec backup video of your robot running, in case the live demo fails
+
+
+How the demos work
+
+14:00 - hands off the robots
+Judges go station by station, in the order of rooms (it’s NOT allowed to watch from participants) 
+4 min: pitch + live demo (strongly advised)
+4 min: Q&A
+When you're done, hand in your hardware and get your ID back
+
+
+How you'll be judged (Intel rubric, 100 pts)
+
+Task success (25): accuracy, cycle time, robustness to moved objects and clutter
+Intel tech integration (25): OpenVINO deployment, offloading to NPU/iGPU
+System efficiency (25): latency per inference step, thermals, power on Core Ultra
+Creativity & presentation (25): original ideas beyond the baseline, product thinking
+
+
+If you have any questions, let us know now.

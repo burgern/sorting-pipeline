@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 # 131 MB model weights exceed GitHub's 100 MB limit; re-fetch with tools/fetch_modal_export.py
 studio_runtime/exports/openvino/act.bin
+
+# generated presentation material (tools/make_assets.py)
+assets/

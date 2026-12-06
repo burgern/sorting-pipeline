@@ -41,8 +41,25 @@ policies:
     timeout_s: 30
     device: GPU
 
+  pi05_gb:  # Pi0.5 full fine-tune, 3 epochs, batch 32, dataset pick_and_place_good+bad (Studio model
+            # pi05_pnpg+b_bs32_e3, Modal job 2aa7f9c7). Studio's download failed (/tmp full), fetched by hand.
+            # Trained on two prompts (dataset: 50 good episodes, 116 + 33 bad with two wordings); the prompt picks the
+            # bowl. Both routes share one compiled model. No throw with this policy: B places into the bad bowl.
+    export: ~/hackathon/models/pi05_pnpg+b_bs32_e3/exports/openvino
+    task: Pick good brick place into good bowl
+    timeout_s: 30
+    device: GPU
+    routes:   # per route, overrides the route's own settings in `routes:` below
+      A:
+        task: Pick good brick place into good bowl
+        note: "good bowl (prompt: Pick good brick place into good bowl)"
+      B:
+        task: Pick bad brick place into bad bowl
+        note: "bad bowl (prompt: Pick bad brick place into bad bowl)"
+        after_grip: null    # no throw: the policy places it
+
 # Policy for every route that doesn't name its own. Override per run: sorter.py run --policy pi05 (old Pi0.5) or act
-policy: pi05_pnp3
+policy: pi05_gb
 
 routes:
   A:   # good: the policy picks the brick and places it in the right yellow bowl
